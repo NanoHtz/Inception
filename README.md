@@ -1,256 +1,162 @@
-*This project has been created as part of the 42 curriculum by fgalvez-.*
+<!-- ===================== BANNER ===================== -->
+<p align="center">
+  <img src="https://raw.githubusercontent.com/NanoHtz/Assets/main/inception/banner.svg" alt="Inception banner">
+</p>
 
-# Inception
+<p align="center"><i>🐳 Inception (42 Cursus) — Infraestructura web completa con Docker Compose dentro de una máquina virtual: NGINX con TLS, WordPress con PHP-FPM y MariaDB, cada servicio en su propio contenedor y cada imagen escrita a mano.</i></p>
 
-## Description
+<p align="center">
+  <img src="https://raw.githubusercontent.com/NanoHtz/Assets/main/125.png" alt="Inception nota" height="120">
+</p>
 
-Inception builds a small web infrastructure from scratch using Docker and Docker
-Compose, running inside a dedicated virtual machine. The result is a WordPress
-site served over HTTPS, with every piece of the stack isolated in its own
-container and every image built from a hand-written Dockerfile.
+## Índice
+- [Resumen](#resumen)
+- [¿Para qué?](#para-que)
+- [Explicación](#explicacion)
+- [Instalación y uso](#compilacion)
+- [Comandos del Makefile](#uso)
+- [Documentación](#docs)
 
-Three services make up the mandatory part. NGINX sits in front as the only way
-in, listening on port 443 and terminating TLS. Behind it, WordPress runs on
-PHP-FPM with no web server of its own. MariaDB stores everything and is only
-reachable from inside the Docker network.
+---
 
-Five more services were added as the bonus part: Redis caches database queries
-for WordPress, Adminer gives a web interface to the database, a small static
-site is served by its own NGINX, an FTP server exposes the WordPress files, and
-a backup service dumps the database on a schedule.
+<a id="resumen"></a>
+## ✅ Resumen del proyecto
 
-Everything is built on Debian 12, which is the penultimate stable release as
-the subject requires. No ready-made images are pulled from Docker Hub beyond
-the official Debian base.
+**Inception** levanta desde cero una pequeña infraestructura web con **Docker** y **Docker Compose**, dentro de una máquina virtual dedicada. El resultado es una web **WordPress servida por HTTPS**, con cada pieza aislada en su propio contenedor y **todas las imágenes construidas con Dockerfiles propios** sobre **Debian 12 (bookworm)**, sin descargar imágenes ya hechas de Docker Hub.
 
-## Instructions
+**Parte obligatoria**, 3 servicios:
+- 🌐 **NGINX**: la única puerta de entrada, por el puerto **443** con **TLS**.
+- 📝 **WordPress + PHP-FPM**: sin servidor web propio, recibe las peticiones de NGINX.
+- 🗄️ **MariaDB**: la base de datos, solo accesible desde dentro de la red de Docker.
 
-You need a Linux virtual machine with Docker Engine, the Docker Compose plugin
-(version 2, invoked as `docker compose` without a hyphen), `make`, and sudo
-rights so the data directories can be created under your home.
+**Bonus** (nota 125), 5 servicios más:
+- ⚡ **Redis** como caché de consultas para WordPress.
+- 🧭 **Adminer** para gestionar la base de datos desde el navegador.
+- 📄 Una **web estática** servida por su propio NGINX.
+- 📂 Un servidor **FTP** (pure-ftpd) con acceso a los ficheros de WordPress.
+- 💾 Un servicio de **backups** que hace copias programadas de la base de datos.
 
-Clone the repository, point the domain at your own machine, and build:
+> Normas del proyecto:
+> - Todo corre en una **máquina virtual** con Docker Compose.
+> - Cada servicio en su propio contenedor, con imagen construida desde un **Dockerfile propio** (solo se permite la imagen base de Alpine o Debian, en su penúltima versión estable).
+> - Prohibido usar la etiqueta `latest`, `network: host`, `links:` y cualquier truco para mantener vivo un contenedor (`tail -f`, `sleep infinity`, `while true`…).
+> - Sin contraseñas en los Dockerfiles: se usan variables de entorno y **Docker secrets**.
+> - Los datos viven en **volúmenes con nombre** dentro de `/home/<login>/data`.
 
+---
+
+<a id="para-que"></a>
+## 🧩 ¿Para qué?
+
+**¿Qué se aprende?**
+- **Docker** a fondo: Dockerfiles, capas, contexto de build, imágenes y contenedores.
+- **Docker Compose**: servicios, redes, volúmenes, secrets y dependencias entre servicios.
+- **PID 1 y señales**: por qué el servicio tiene que ejecutarse en primer plano.
+- **Configurar servicios reales**: NGINX, PHP-FPM, MariaDB, WP-CLI, Redis y pure-ftpd.
+- **TLS**: certificados autofirmados y configuración segura de HTTPS.
+- **Seguridad**: secrets frente a variables de entorno y el mínimo de privilegios necesarios.
+- **Máquinas virtuales frente a contenedores**: qué aísla cada uno y cuándo usar cada cosa.
+
+---
+
+<a id="explicacion"></a>
+<details>
+  <summary><h3>📝 Explicación</h3></summary>
+
+<b>🧭 Arquitectura</b><br>
+Navegador → <code>:443</code> (TLS) → <b>NGINX</b> → <code>:9000</code> (FastCGI) → <b>WordPress/PHP-FPM</b> → <code>:3306</code> → <b>MariaDB</b>.<br>
+Todos los servicios comparten una red bridge propia, con DNS interno: cada contenedor encuentra a los demás por su nombre de servicio. En la parte obligatoria, NGINX es el único que publica un puerto.
+<br><br>
+
+<b>🐳 Cómo se usa Docker aquí</b><br>
+• Cada servicio tiene su Dockerfile y su contenedor. Ninguno se mantiene vivo con trucos: cada script de entrada termina cediendo el proceso al servicio real en primer plano, que pasa a ser el <b>PID 1</b> y recibe las señales directamente.<br>
+• <b>MariaDB</b> inicializa su directorio la primera vez con <code>mysqld --bootstrap</code>, que ejecuta el SQL sin abrir ningún puerto, y después ejecuta <code>mysqld</code>.<br>
+• <b>WordPress</b> espera a que la base de datos responda de verdad, se instala con <b>WP-CLI</b> y ejecuta <code>php-fpm8.2 -F</code>.<br>
+• <b>NGINX</b> genera su certificado al construir la imagen y arranca con <code>daemon off</code>.<br>
+• Todos los scripts de entrada son <b>idempotentes</b>: si los datos ya existen, no repiten la instalación. Por eso el stack sobrevive a un reinicio de la máquina virtual.
+<br><br>
+
+<b>🤔 Decisiones de diseño</b><br>
+• <b>Debian y no Alpine</b>: usa glibc, sus paquetes de PHP y MariaDB siguen la estructura que asume casi toda la documentación y hay menos que depurar. A cambio, las imágenes pesan más.<br>
+• <b>Bookworm y no Trixie</b>: el enunciado pide la penúltima versión estable.<br>
+• <b>Etiquetas explícitas</b>: cada imagen se etiqueta <code>&lt;servicio&gt;:inception</code>, nunca <code>latest</code>.<br>
+• <b>Esperar a la base de datos en el script de entrada</b>: <code>depends_on</code> solo ordena el arranque de los contenedores, no garantiza que el servicio de dentro esté listo. WordPress y los backups reintentan la conexión un número limitado de veces.<br>
+• <b>pure-ftpd y no vsftpd</b>: vsftpd choca con el aislamiento que ya aplica Docker. pure-ftpd funciona concediéndole solo tres <i>capabilities</i> (<code>DAC_READ_SEARCH</code>, <code>SYS_NICE</code> y <code>AUDIT_WRITE</code>), en lugar de un contenedor <code>privileged</code>.<br>
+• <b>Backups como servicio libre</b>: un volumen protege los datos si se borra un contenedor, pero no ante un borrado accidental o un error humano. El servicio hace un volcado con <code>mariadb-dump</code>, lo comprime y rota las copias antiguas, comprobando con <code>set -o pipefail</code> que ningún paso falla en silencio.
+<br><br>
+
+<b>🖥️ Máquinas virtuales y contenedores</b><br>
+• Una <b>máquina virtual</b> emula el hardware y arranca un sistema operativo completo, con su propio kernel: tarda minutos y ocupa gigas.<br>
+• Un <b>contenedor</b> no virtualiza nada: sus procesos corren sobre el kernel del anfitrión, aislados con <b>namespaces</b> (lo que pueden ver) y <b>cgroups</b> (lo que pueden consumir). Arranca en milisegundos y ocupa megas.<br>
+• Este proyecto usa las dos cosas a la vez: contenedores dentro de una máquina virtual.
+<br><br>
+
+<b>🔐 Secrets y variables de entorno</b><br>
+• Las variables de entorno se filtran por muchos sitios: <code>docker inspect</code>, las capas de la imagen, <code>/proc</code> y los procesos hijos.<br>
+• Los <b>Docker secrets</b> se montan como ficheros de solo lectura en <code>/run/secrets/</code>, y solo en los contenedores que los piden.<br>
+• Criterio: los nombres e identificadores van en <code>.env</code>; las contraseñas son secrets, con permisos <code>600</code> y fuera de git.
+<br><br>
+
+<b>💾 Volúmenes</b><br>
+El enunciado pide <b>volúmenes con nombre</b> y, a la vez, que los datos estén en <code>/home/fgalvez-/data</code>. Las dos cosas se cumplen con <code>driver_opts</code>: el volumen sigue siendo un objeto gestionado por Docker (aparece en <code>docker volume ls</code>), pero sus datos se guardan en esa ruta. Como Docker no crea esa carpeta, el Makefile la crea antes de levantar nada.
+<br><br>
+
+</details>
+
+---
+
+<a id="compilacion"></a>
+## 🛠️ Instalación y uso
+
+Necesitas una máquina virtual Linux con **Docker Engine**, el plugin **Docker Compose v2** (`docker compose`, sin guion), `make` y permisos de `sudo`.
+
+⬇️ Descarga y arranque
 ```bash
-git clone <repository-url> inception
-cd inception
+git clone git@github.com:NanoHtz/Inception.git
+cd Inception
 echo "127.0.0.1 fgalvez-.42.fr" | sudo tee -a /etc/hosts
 make
 ```
 
-That single `make` generates the secret files if they are missing, creates the
-directories the volumes need, builds the eight images and starts everything.
-The first run takes a few minutes; on a slow network it can take considerably
-longer, since roughly 250 MB of packages have to come down.
+Ese `make` genera los secrets si no existen, crea las carpetas de los volúmenes, construye las 8 imágenes y lo arranca todo. La primera vez tarda unos minutos.
 
-Then open `https://fgalvez-.42.fr`. The certificate is self-signed, so the
-browser will complain the first time and you have to accept it.
+Después abre **https://fgalvez-.42.fr**. El certificado es autofirmado, así que el navegador avisará la primera vez y tendrás que aceptarlo.
 
-The bonus services are not behind NGINX, since the subject allows extra ports
-for them. Adminer listens on 8080, the static site on 8081, and the FTP server
-on port 21 with a passive range from 30000 to 30009. Only the mandatory
-infrastructure is restricted to port 443.
+| Servicio | Acceso |
+|----------|--------|
+| WordPress | `https://fgalvez-.42.fr` (puerto 443) |
+| Adminer *(bonus)* | `http://localhost:8080` |
+| Web estática *(bonus)* | `http://localhost:8081` |
+| FTP *(bonus)* | puerto 21, modo pasivo 30000–30009 |
 
-Besides `make`, the Makefile has `down` to stop and remove the containers,
-`stop` and `start` to pause and resume without removing anything, `logs` to
-follow everything at once, `ps` for the current state, `clean` to prune images
-and build cache, and `re` for a full rebuild.
+<a id="uso"></a>
+## ▶️ Comandos del Makefile
 
-There is also `fclean`, which removes the volumes and wipes
-`/home/fgalvez-/data`. That one destroys the database and the site content for
-good, so it is only there to start over from nothing.
-
-## Project description
-
-### How Docker is used here
-
-Each service gets its own Dockerfile and its own container. None of them is
-kept alive by a trick: every entry point ends by handing the process over to
-the real service running in the foreground, so the service itself becomes PID 1
-and receives signals directly.
-
-MariaDB initialises its data directory on the first run using
-`mysqld --bootstrap`, which reads SQL from standard input, executes it and
-exits without ever opening a port. Then the script execs `mysqld`. WordPress
-waits for the database to actually answer before doing anything, installs
-itself with WP-CLI, and execs `php-fpm8.2 -F`. NGINX generates its certificate
-at build time and runs with `daemon off`. Redis runs with `daemonize no` and no
-persistence at all. The backup container runs `cron -f`, which is a real daemon
-in foreground mode rather than a loop. pure-ftpd uses virtual users, so no PAM
-or system account is involved.
-
-All the entry points are idempotent. They check whether the data is already
-there and skip the setup if it is, which is what makes the whole stack survive
-a reboot of the virtual machine.
-
-### Layout
-
-The Makefile sits at the root, next to the documentation and the `.gitignore`.
-Credentials live in `secrets/`, which is excluded from version control.
-Everything else is under `srcs/`: the `.env` file with the non-sensitive
-configuration, the compose file, and a `requirements/` directory holding one
-folder per service, each with its Dockerfile, its `.dockerignore`, its
-configuration files and its entry point script. The bonus services follow the
-same layout inside `requirements/bonus/`.
-
-That structure is not decoration. Because `build.context` points at each
-service's own folder, only that folder is sent to the Docker daemon when
-building. If the context were the repository root, every build would ship the
-whole project, `secrets/` included.
-
-### Choices worth explaining
-
-**Debian rather than Alpine.** Both are allowed. Debian uses glibc instead of
-musl, its PHP and MariaDB packages follow the layout almost every piece of
-documentation assumes, and there is simply less to debug. The trade-off is
-size, since the Alpine base is around 5 MB against Debian's 75, but size is not
-what this project is graded on.
-
-**Bookworm rather than Trixie.** The subject asks for the penultimate stable
-release, and Debian 13 is current. Worth noting that even a fixed tag is not
-immutable: halfway through the project the digest behind `debian:bookworm`
-changed because Debian published a security update. For strict reproducibility
-the digest itself would have to be pinned.
-
-**Explicit image tags.** Every image is tagged `<service>:inception` rather
-than defaulting to `latest`, which the subject forbids and which would make
-builds non-reproducible anyway.
-
-**Waiting for the database in the entry point.** `depends_on` only orders
-container startup. Compose expands it to `condition: service_started`, which
-says nothing about whether the service inside is ready to answer. Both WordPress
-and the backup container poll MariaDB with a bounded retry loop instead.
-
-**pure-ftpd rather than vsftpd.** vsftpd leans heavily on privilege-separation
-machinery that collides with what Docker already applies, and it fails with
-errors that tell you nothing useful. pure-ftpd works once three capabilities are
-granted: `DAC_READ_SEARCH`, `SYS_NICE` and `AUDIT_WRITE`. That is the minimal
-set it needs to drop its own privileges, and granting exactly those instead of
-`privileged: true` leaves the rest of the container isolation untouched.
-
-**Backups as the free-choice service.** A volume keeps data safe when a
-container is destroyed. It does nothing against an accidental deletion, a
-corruption or plain human error. Those are different problems, and running
-`make fclean` a few times during development makes the difference very
-concrete. The backup service dumps the database with `mariadb-dump`, compresses
-it and rotates old copies. The script uses `set -o pipefail` and checks the
-resulting file size, because `set -e` alone misses a failure in the middle of a
-pipeline, and a backup that fails quietly is worse than no backup at all.
-
-### Virtual machines and containers
-
-A virtual machine virtualises hardware. A hypervisor emulates a whole machine
-and boots a complete operating system inside it, kernel included. That is why
-installing one takes minutes and why it weighs gigabytes.
-
-A container virtualises nothing. Its processes run straight on the host kernel.
-What gets isolated is their view of the system, through namespaces for what a
-process can see (its own process table, its own network interfaces, its own
-filesystem) and cgroups for what it can consume. That is why a container starts
-in milliseconds and weighs megabytes.
-
-Neither is better in the abstract. Containers win on packaging, density and
-startup time. Virtual machines win when you need strong isolation between
-parties that do not trust each other, or a different kernel entirely. This
-project uses both at once: containers inside a virtual machine.
-
-### Secrets and environment variables
-
-Environment variables leak in several directions. They show up in
-`docker inspect`, they end up in an image layer if they came from an `ENV`
-instruction, any process in the container can read them from `/proc`, and every
-child process inherits them.
-
-Docker secrets are files mounted read-only under `/run/secrets/`, and only
-inside the containers that explicitly ask for them. None of the above applies.
-
-One thing worth being precise about: with plain Compose, as opposed to Swarm, a
-file-based secret is literally the host file mounted read-only. It is not
-encrypted and it does not live in memory. Protecting the host file is therefore
-part of the design, which is why everything in `secrets/` is `chmod 600` and
-kept out of git.
-
-The split in this project follows the nature of the data. Names and identifiers
-go in `.env` as environment variables; passwords are secrets.
-
-### Docker networks and the host network
-
-A user-defined bridge network gives the containers their own network stack and
-an internal DNS server, so one container reaches another by service name
-without knowing any address. This is what replaced the old `links:` mechanism,
-which wrote static entries into each container's `/etc/hosts`, coupled services
-together and went stale as soon as an address changed.
-
-With `network_mode: host` there is no separate stack at all. The container uses
-the host's. Port collisions become possible, nothing is isolated, and every
-port any container opens is open on the host. For this project that would break
-the central requirement outright, since MariaDB would be listening on the
-machine's own 3306 and NGINX would no longer be the only way in.
-
-Only NGINX publishes a port in the mandatory part. MariaDB and PHP-FPM are
-reachable from inside the network and nowhere else.
-
-### Volumes and bind mounts
-
-A bind mount maps an arbitrary host path into a container. It is written inline
-in the service, Docker does not manage it, and it never shows up in
-`docker volume ls`. A named volume is a proper Docker object with a lifecycle
-of its own, declared separately and referenced by name.
-
-The subject asks for named volumes and at the same time requires the data to
-sit under `/home/fgalvez-/data`. Both hold at once through `driver_opts`:
-
-```yaml
-mariadb_data:
-  driver: local
-  driver_opts:
-    type: none
-    o: bind
-    device: /home/fgalvez-/data/mariadb
+```bash
+make            # genera secrets, crea carpetas, construye y arranca todo
+make down       # para y elimina los contenedores
+make stop       # pausa los contenedores sin eliminarlos
+make start      # los vuelve a arrancar
+make logs       # sigue los logs de todos los servicios
+make ps         # estado actual de los contenedores
+make clean      # para todo y limpia imágenes y caché de build
+make fclean     # ⚠️ además borra los volúmenes y /home/fgalvez-/data
+make re         # fclean + todo desde cero
 ```
 
-The volume is still a named volume that Docker creates, registers and manages;
-`driver_opts` only tells the local driver where to put the bytes. What the
-subject rules out is the short inline syntax that bypasses Docker's volume
-management entirely, and the difference is easy to check: run `docker volume ls`
-and `docker volume inspect`. A real bind mount would not appear in the first and
-would error on the second.
+> ⚠️ `make fclean` **borra para siempre** la base de datos y el contenido de la web. Úsalo solo para empezar de cero.
 
-One practical consequence of `type: none` is that Docker will not create the
-host directory for you. If it is missing the container fails to start, which is
-why the Makefile creates all three before bringing anything up.
+🧪 Algunas comprobaciones útiles:
+```bash
+docker compose -f srcs/docker-compose.yml ps   # todos los servicios en marcha
+docker volume ls                               # los volúmenes con nombre
+curl -kI https://fgalvez-.42.fr                # HTTPS responde
+curl -I http://fgalvez-.42.fr                  # el puerto 80 no está abierto
+```
 
-## Resources
+<a id="docs"></a>
+## 📚 Documentación
 
-### Documentation
-
-- Docker documentation — https://docs.docker.com/
-- Dockerfile reference and best practices — https://docs.docker.com/build/building/best-practices/
-- Compose file reference — https://docs.docker.com/reference/compose-file/
-- Secrets in Compose — https://docs.docker.com/compose/how-tos/use-secrets/
-- MariaDB knowledge base — https://mariadb.com/kb/en/
-- PHP-FPM configuration — https://www.php.net/manual/en/install.fpm.configuration.php
-- NGINX documentation — https://nginx.org/en/docs/
-- WP-CLI handbook — https://make.wordpress.org/cli/handbook/
-- pure-ftpd documentation — https://www.pureftpd.org/project/pure-ftpd/doc/
-- Redis configuration — https://redis.io/docs/latest/operate/oss_and_stack/management/config/
-- Debian packages — https://packages.debian.org/bookworm/
-
-### Reference material
-
-- `man 7 namespaces` and `man 7 cgroups` for the kernel mechanisms behind
-  containers
-- `man 7 capabilities`, which came in useful when pure-ftpd refused to start
-- Mozilla SSL Configuration Generator — https://ssl-config.mozilla.org/
-
-### Use of AI
-
-<Throughout the development of this project, I used artificial intelligence as a support tool for learning and research, rather than as a substitute for my own work. Its main role was to help me understand the subject more thoroughly and to make better-informed decisions at each stage.
-
-First, I used AI to look up concepts I was not familiar with. Whenever I came across a term, method or idea that I did not fully understand, I asked for a clear explanation and, when necessary, for examples that made it easier to grasp. This allowed me to build a solid foundation before moving forward, instead of working with ideas I only partially understood.
-
-Second, AI was useful for investigating the different options available to me. When I had to choose between several possible approaches, I used it to get an overview of the alternatives, along with their advantages and disadvantages. This gave me a broader perspective than I would have had on my own and helped me compare possibilities I might not have considered otherwise. The final decisions, however, were always mine, based on what best suited the goals of the project.
-
-Finally, I used AI to explore certain elements of the project in greater depth. Once I had a general understanding of a topic, I asked more specific follow-up questions to examine the details, clarify doubts and understand how different parts were connected. This was especially helpful for the more complex aspects, where a superficial explanation was not enough.
-
-Overall, AI worked as a starting point for research and as a way of speeding up my learning. I contrasted the information it gave me with other sources and with my own judgement, since I am aware that these tools can make mistakes. Using it in this way allowed me to save time on the initial search for information and dedicate more effort to analysing, deciding and developing the project itself.
+- [Documentación de usuario (inglés)](USER_DOC.md): cómo arrancar y operar el stack.
+- [Documentación de desarrollo (inglés)](DEV_DOC.md): cómo montarlo, construirlo y modificarlo.
+- [README original (inglés)](docs/README.md): la versión en el formato que pide 42, con todas las explicaciones técnicas y los recursos.
